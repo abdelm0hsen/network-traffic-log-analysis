@@ -4,6 +4,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 SUSPICIOUS_PORTS = {22, 23, 3389, 5900}
+NOISY_SOURCE_PACKETS = 10
+LARGE_TRANSFER_BYTES = 1_000_000
 
 
 def read_packets(file_path: Path):
@@ -16,10 +18,12 @@ def analyze_packets(packets):
     src_counter = Counter()
     port_counter = Counter()
     bytes_by_src = defaultdict(int)
-    suspicious_events = []
+    failed_on_sensitive_port = Counter()
+    large_transfers = Counter()
 
     for packet in packets:
         src_ip = packet["src_ip"]
+        dst_ip = packet["dst_ip"]
         dst_port = int(packet["dst_port"])
         bytes_sent = int(packet["bytes"])
 
@@ -28,16 +32,24 @@ def analyze_packets(packets):
         bytes_by_src[src_ip] += bytes_sent
 
         if dst_port in SUSPICIOUS_PORTS and packet["flag"].upper() == "FAILED":
-            suspicious_events.append(
-                f"Repeated failed access on sensitive port {dst_port} from {src_ip}"
-            )
+            # Group per source and port so one repeated attempt reports once, with a count.
+            failed_on_sensitive_port[(src_ip, dst_port)] += 1
 
-        if bytes_sent > 1000000:
-            suspicious_events.append(
-                f"Large transfer ({bytes_sent} bytes) from {src_ip} to {packet['dst_ip']}"
-            )
+        if bytes_sent > LARGE_TRANSFER_BYTES:
+            large_transfers[(src_ip, dst_ip)] += bytes_sent
 
-    noisy_sources = [ip for ip, count in src_counter.items() if count >= 10]
+    noisy_sources = [ip for ip, count in src_counter.items() if count >= NOISY_SOURCE_PACKETS]
+
+    suspicious_events = []
+    for (src_ip, dst_port), attempts in failed_on_sensitive_port.most_common():
+        suspicious_events.append(
+            f"{attempts} failed access attempt(s) on sensitive port {dst_port} from {src_ip}"
+        )
+    for (src_ip, dst_ip), total_bytes in large_transfers.most_common():
+        suspicious_events.append(
+            f"Large transfer ({total_bytes} bytes) from {src_ip} to {dst_ip}"
+        )
+
     return src_counter, port_counter, bytes_by_src, noisy_sources, suspicious_events
 
 
